@@ -52,6 +52,7 @@ class SegmentResponse(BaseModel):
     cost_breakdown: Optional[Dict[str, Any]] = None
     status: Optional[str] = "pending"
     resource_allocation: Optional[ResourceAllocation] = None
+    extra_data: Optional[Dict[str, Any]] = None
 
     class Config:
         from_attributes = True
@@ -105,6 +106,7 @@ class ConflictDetail(BaseModel):
     resource_id: Optional[str] = None
     station_id: Optional[int] = None
     conflict_time: datetime
+    conflict_end_time: Optional[datetime] = None
     severity: str
     description: str
 

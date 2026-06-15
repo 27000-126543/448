@@ -21,6 +21,7 @@ class ConflictResolver:
         start_time: datetime,
         end_time: datetime,
         exclude_segment_id: Optional[str] = None,
+        exclude_plan_id: Optional[str] = None,
     ) -> List[ConflictDetail]:
         conflicts: List[ConflictDetail] = []
 
@@ -43,6 +44,9 @@ class ConflictResolver:
         if exclude_segment_id:
             stmt = stmt.where(TransportSegment.id != exclude_segment_id)
 
+        if exclude_plan_id:
+            stmt = stmt.where(TransportSegment.plan_id != exclude_plan_id)
+
         result = await db.execute(stmt)
         conflicting_segments = list(result.scalars().all())
 
@@ -52,8 +56,9 @@ class ConflictResolver:
                 conflict_type="resource_time_conflict",
                 resource_id=resource_id,
                 conflict_time=overlap_start,
+                conflict_end_time=seg.planned_arrival_time,
                 severity="high" if (seg.planned_arrival_time - seg.planned_departure_time).total_seconds() > 3600 * 6 else "medium",
-                description=f"资源 {resource_id} 时间冲突: 与分段 {seg.id} 在 {overlap_start} 重叠",
+                description=f"资源 {resource_id} 时间冲突: 与分段 {seg.id}({seg.planned_departure_time.strftime('%H:%M')}-{seg.planned_arrival_time.strftime('%H:%M')}) 在 {overlap_start.strftime('%H:%M')} 重叠",
             ))
 
         return conflicts
@@ -64,6 +69,7 @@ class ConflictResolver:
         station_id: int,
         check_time: datetime,
         time_window_hours: int = 2,
+        exclude_plan_id: Optional[str] = None,
     ) -> List[ConflictDetail]:
         conflicts: List[ConflictDetail] = []
 
@@ -99,6 +105,10 @@ class ConflictResolver:
                 ),
             )
         )
+
+        if exclude_plan_id:
+            departure_stmt = departure_stmt.where(TransportSegment.plan_id != exclude_plan_id)
+
         count_result = await db.execute(departure_stmt)
         operation_count = count_result.scalar() or 0
 
@@ -110,7 +120,7 @@ class ConflictResolver:
                 station_id=station_id,
                 conflict_time=check_time,
                 severity=severity,
-                description=f"站场 {station.name}({station_id}) 在 {check_time} 吞吐能力超限: 当前 {operation_count}/{capacity}",
+                description=f"站场 {station.name}({station_id}) 在 {check_time} 吞吐能力超限: 外部任务 {operation_count}/{capacity}",
             ))
         elif operation_count >= capacity * 0.8:
             conflicts.append(ConflictDetail(
@@ -118,7 +128,7 @@ class ConflictResolver:
                 station_id=station_id,
                 conflict_time=check_time,
                 severity="low",
-                description=f"站场 {station.name}({station_id}) 在 {check_time} 吞吐接近上限: 当前 {operation_count}/{capacity}",
+                description=f"站场 {station.name}({station_id}) 在 {check_time} 吞吐接近上限: 外部任务 {operation_count}/{capacity}",
             ))
 
         return conflicts
@@ -171,10 +181,12 @@ class ConflictResolver:
     async def resolve_schedule_conflicts(
         db: AsyncSession,
         segments: List[SegmentResponse],
+        plan_id: Optional[str] = None,
     ) -> ConflictResolutionResult:
         all_conflicts: List[ConflictDetail] = []
         adjusted_segments: List[SegmentResponse] = list(segments)
         resolution_applied = False
+        current_plan_segment_ids = {s.id for s in segments if s.id}
 
         for i, segment in enumerate(adjusted_segments):
             if segment.resource_id:
@@ -183,13 +195,20 @@ class ConflictResolver:
                     resource_id=segment.resource_id,
                     start_time=segment.planned_departure_time,
                     end_time=segment.planned_arrival_time,
+                    exclude_segment_id=segment.id,
+                    exclude_plan_id=plan_id,
                 )
-                all_conflicts.extend(resource_conflicts)
+                real_conflicts = []
+                for rc in resource_conflicts:
+                    if rc.resource_id and rc not in real_conflicts:
+                        real_conflicts.append(rc)
 
-                if resource_conflicts:
+                all_conflicts.extend(real_conflicts)
+
+                if real_conflicts:
                     adjusted_segment = await ConflictResolver._adjust_segment_time(
                         segment=segment,
-                        conflicts=resource_conflicts,
+                        conflicts=real_conflicts,
                     )
                     if adjusted_segment:
                         adjusted_segments[i] = adjusted_segment
@@ -200,16 +219,22 @@ class ConflictResolver:
                     db=db,
                     station_id=segment.origin_station_id,
                     check_time=segment.planned_departure_time,
+                    exclude_plan_id=plan_id,
                 )
-                all_conflicts.extend(station_conflicts)
+                for sc in station_conflicts:
+                    if sc.severity == "high":
+                        all_conflicts.append(sc)
 
             if segment.destination_station_id:
                 station_conflicts = await ConflictResolver.check_station_capacity(
                     db=db,
                     station_id=segment.destination_station_id,
                     check_time=segment.planned_arrival_time,
+                    exclude_plan_id=plan_id,
                 )
-                all_conflicts.extend(station_conflicts)
+                for sc in station_conflicts:
+                    if sc.severity == "high":
+                        all_conflicts.append(sc)
 
         if resolution_applied:
             adjusted_segments = ConflictResolver._rechain_segment_times(adjusted_segments)
@@ -217,6 +242,8 @@ class ConflictResolver:
         notes = None
         if all_conflicts:
             notes = f"检测到 {len(all_conflicts)} 个冲突，{'已自动调整时序' if resolution_applied else '需要人工干预'}"
+        else:
+            notes = "未检测到冲突"
 
         return ConflictResolutionResult(
             has_conflicts=len(all_conflicts) > 0,
@@ -234,17 +261,18 @@ class ConflictResolver:
         if not conflicts:
             return None
 
-        max_conflict_end = None
+        latest_occupied_end = None
         for conflict in conflicts:
             if conflict.conflict_type == "resource_time_conflict":
-                if max_conflict_end is None or conflict.conflict_time > max_conflict_end:
-                    max_conflict_end = conflict.conflict_time
+                conflict_end = conflict.conflict_end_time or conflict.conflict_time
+                if latest_occupied_end is None or conflict_end > latest_occupied_end:
+                    latest_occupied_end = conflict_end
 
-        if not max_conflict_end:
+        if not latest_occupied_end:
             return None
 
-        delay_hours = 4
-        new_departure = max_conflict_end + timedelta(hours=delay_hours)
+        buffer_hours = 2
+        new_departure = latest_occupied_end + timedelta(hours=buffer_hours)
         duration = (segment.planned_arrival_time - segment.planned_departure_time).total_seconds() / 3600
         new_arrival = new_departure + timedelta(hours=duration)
 
@@ -258,7 +286,9 @@ class ConflictResolver:
         adjusted.extra_data["original_departure"] = segment.planned_departure_time.isoformat()
         adjusted.extra_data["original_arrival"] = segment.planned_arrival_time.isoformat()
         adjusted.extra_data["adjustment_reason"] = "resource_conflict"
-        adjusted.extra_data["delay_hours"] = delay_hours
+        adjusted.extra_data["conflict_occupied_until"] = latest_occupied_end.isoformat()
+        adjusted.extra_data["buffer_hours"] = buffer_hours
+        adjusted.extra_data["delay_from_original"] = (new_departure - segment.planned_departure_time).total_seconds() / 3600
 
         return adjusted
 

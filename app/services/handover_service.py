@@ -203,6 +203,64 @@ class HandoverService:
                 creator_name=actual_data.operator_name or "system",
             )
             db.add(work_order)
+
+            from app.models.exception import TransportException
+
+            exception_no = "EX" + datetime.now().strftime("%Y%m%d%H%M%S") + uuid.uuid4().hex[:4].upper()
+            handover_exception = TransportException(
+                id=uuid.uuid4().hex,
+                exception_no=exception_no,
+                order_id=handover.order_id,
+                segment_id=handover.to_segment_id or handover.from_segment_id,
+                exception_type="handover_mismatch",
+                severity="high" if weight_diff_rate > WEIGHT_DIFF_THRESHOLD else "medium",
+                title=f"交接单{handover.handover_order_no}货物交接异常",
+                description=exception_desc,
+                current_location=handover.station_name,
+                affected_quantity=abs(quantity_diff),
+                affected_weight=abs(weight_diff),
+                detection_method="handover_verify",
+                status="pending",
+                has_reassignment=False,
+                reporter_name=actual_data.operator_name or "system",
+                reported_time=datetime.utcnow(),
+                extra_data={
+                    "handover_id": handover.id,
+                    "handover_order_no": handover.handover_order_no,
+                    "work_order_id": work_order.id if work_order else None,
+                    "work_order_no": work_order.work_order_no if work_order else None,
+                    "quantity_diff": quantity_diff,
+                    "weight_diff": weight_diff,
+                    "volume_diff": volume_diff,
+                    "quantity_diff_rate": round(quantity_diff_rate, 4),
+                    "weight_diff_rate": round(weight_diff_rate, 4),
+                    "volume_diff_rate": round(volume_diff_rate, 4),
+                    "goods_condition": actual_data.goods_condition,
+                    "expected": {
+                        "quantity": handover.expected_quantity,
+                        "weight": handover.expected_weight,
+                        "volume": handover.expected_volume,
+                    },
+                    "actual": {
+                        "quantity": actual_data.actual_quantity,
+                        "weight": actual_data.actual_weight,
+                        "volume": actual_data.actual_volume,
+                    },
+                    "station": {
+                        "id": handover.station_id,
+                        "name": handover.station_name,
+                        "city": handover.station_city,
+                    },
+                },
+            )
+            db.add(handover_exception)
+
+            if work_order:
+                extra = work_order.exception_details if work_order.exception_details else {}
+                if isinstance(extra, dict):
+                    extra["transport_exception_id"] = handover_exception.id
+                    extra["transport_exception_no"] = handover_exception.exception_no
+                    work_order.exception_details = extra
         else:
             handover.status = "verified"
 
@@ -291,25 +349,45 @@ class HandoverService:
         if not handover:
             raise ValidationException(f"交接单 {handover_id} 不存在")
 
-        if handover.has_exception:
-            raise LogisticsException(
-                f"交接单 {handover_id} 存在异常，请先处理异常后再完成交接",
-                code=409,
-            )
-
-        if handover.status not in ("verified", "pending"):
-            raise LogisticsException(
-                f"交接单 {handover_id} 当前状态为 {handover.status}，无法完成交接，需要先完成校验",
-                code=409,
-            )
-
         if handover.status == "completed":
             return handover
+
+        if handover.status == "cancelled":
+            raise LogisticsException(
+                f"交接单已取消，无法完成。当前状态: cancelled，请重新创建交接单",
+                code=409,
+            )
+
+        if handover.has_exception:
+            raise LogisticsException(
+                f"交接单存在未处理异常，无法完成交接。"
+                f"异常原因: {handover.exception_description or '请查看异常详情'}。"
+                f"请先调用 /api/v1/handover/{handover_id}/exception 处理异常后再继续，"
+                f"或在异常管理中处理关联异常记录后重试。",
+                code=409,
+            )
+
+        if handover.status == "exception" and not handover.has_exception:
+            pass
+
+        if handover.status not in ("verified", "pending", "exception"):
+            raise LogisticsException(
+                f"交接单当前状态为 {handover.status}，无法完成交接。"
+                f"需要先调用 /api/v1/handover/{handover_id}/verify 完成货物校验步骤，"
+                f"然后才能调用完成交接接口。",
+                code=409,
+            )
+
+        if handover.status == "pending":
+            pass
 
         now = datetime.utcnow()
         handover.actual_handover_end_time = now
         handover.operator_from = operator_data.get("operator_from", handover.operator_from)
         handover.operator_to = operator_data.get("operator_to", handover.operator_to)
+
+        if not handover.actual_handover_start_time:
+            handover.actual_handover_start_time = now
 
         if handover.actual_handover_start_time and handover.actual_handover_end_time:
             duration = (

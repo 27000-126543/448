@@ -41,6 +41,7 @@ def _segment_to_response(seg):
         cost=seg.cost or 0,
         cost_breakdown=seg.cost_breakdown,
         status=seg.status,
+        extra_data=seg.extra_data if isinstance(seg.extra_data, dict) else dict(seg.extra_data) if seg.extra_data else None,
     )
 
 
@@ -176,6 +177,14 @@ async def check_schedule_conflicts(
     plan_id: str,
     db: AsyncSession = Depends(get_db),
 ):
+    plan_stmt = (
+        select(TransportPlan).where(TransportPlan.id == plan_id)
+    )
+    plan_result = await db.execute(plan_stmt)
+    plan = plan_result.scalar_one_or_none()
+    if not plan:
+        return APIResponse(code=404, message="运输方案不存在")
+
     seg_stmt = (
         select(TransportSegment)
         .where(TransportSegment.plan_id == plan_id)
@@ -185,7 +194,7 @@ async def check_schedule_conflicts(
     segments = list(result.scalars().all())
 
     segment_responses = [_segment_to_response(seg) for seg in segments]
-    conflicts = []
+    all_conflicts = []
     for seg in segments:
         if seg.resource_id:
             seg_conflicts = await ConflictResolver.check_resource_conflict(
@@ -194,14 +203,17 @@ async def check_schedule_conflicts(
                 start_time=seg.planned_departure_time,
                 end_time=seg.planned_arrival_time,
                 exclude_segment_id=seg.id,
+                exclude_plan_id=plan_id,
             )
-            conflicts.extend(seg_conflicts)
+            all_conflicts.extend(seg_conflicts)
 
     return success_response({
         "plan_id": plan_id,
-        "has_conflicts": len(conflicts) > 0,
-        "conflicts_count": len(conflicts),
-        "conflicts": conflicts,
+        "has_conflicts": len(all_conflicts) > 0,
+        "conflicts_count": len(all_conflicts),
+        "conflicts": all_conflicts,
+        "adjusted_segments": segment_responses,
+        "notes": f"检测到 {len(all_conflicts)} 个冲突" if all_conflicts else "未检测到冲突",
     })
 
 
@@ -210,17 +222,16 @@ async def resolve_conflicts(
     plan_id: str,
     db: AsyncSession = Depends(get_db),
 ):
-    from sqlalchemy import select as sa_select
-    from datetime import timedelta
-
-    plan_stmt = sa_select(TransportPlan).where(TransportPlan.id == plan_id)
+    plan_stmt = (
+        select(TransportPlan).where(TransportPlan.id == plan_id)
+    )
     plan_result = await db.execute(plan_stmt)
     plan = plan_result.scalar_one_or_none()
     if not plan:
         return APIResponse(code=404, message="运输方案不存在")
 
     seg_stmt = (
-        sa_select(TransportSegment)
+        select(TransportSegment)
         .where(TransportSegment.plan_id == plan_id)
         .order_by(TransportSegment.segment_order.asc())
     )
@@ -228,8 +239,9 @@ async def resolve_conflicts(
     segments = list(seg_result.scalars().all())
 
     segment_responses = [_segment_to_response(seg) for seg in segments]
-    resolution_result = await ConflictResolver.resolve_schedule_conflicts(db, segment_responses)
+    resolution_result = await ConflictResolver.resolve_schedule_conflicts(db, segment_responses, plan_id=plan_id)
 
+    final_segments = []
     if resolution_result.resolution_applied:
         for adj_seg in resolution_result.adjusted_segments:
             for orig_seg in segments:
@@ -240,14 +252,36 @@ async def resolve_conflicts(
                     if adj_seg.extra_data:
                         if orig_seg.extra_data is None:
                             orig_seg.extra_data = {}
-                        orig_seg.extra_data.update(adj_seg.extra_data)
+                        if isinstance(orig_seg.extra_data, dict):
+                            for k, v in adj_seg.extra_data.items():
+                                orig_seg.extra_data[k] = v
+                        else:
+                            orig_seg.extra_data = dict(adj_seg.extra_data)
                     break
 
         if resolution_result.adjusted_segments:
             last_seg = max(resolution_result.adjusted_segments, key=lambda s: s.planned_arrival_time)
             plan.estimated_delivery_time = last_seg.planned_arrival_time
 
-    await db.commit()
+        await db.commit()
+
+        for orig_seg in segments:
+            await db.refresh(orig_seg)
+        await db.refresh(plan)
+
+        final_segments = [_segment_to_response(orig_seg) for orig_seg in segments]
+
+        for idx, fs in enumerate(final_segments):
+            for adj in resolution_result.adjusted_segments:
+                if adj.id == fs.id and adj.extra_data:
+                    if fs.extra_data is None:
+                        fs.extra_data = {}
+                    if isinstance(fs.extra_data, dict):
+                        for k, v in adj.extra_data.items():
+                            if k not in fs.extra_data:
+                                fs.extra_data[k] = v
+    else:
+        final_segments = segment_responses
 
     return success_response({
         "plan_id": plan_id,
@@ -256,5 +290,5 @@ async def resolve_conflicts(
         "resolution_applied": resolution_result.resolution_applied,
         "conflicts": resolution_result.conflicts,
         "notes": resolution_result.notes,
-        "adjusted_segments": resolution_result.adjusted_segments,
+        "adjusted_segments": final_segments,
     })

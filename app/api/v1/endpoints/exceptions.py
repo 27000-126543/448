@@ -61,49 +61,6 @@ async def list_transport_exceptions(
     })
 
 
-@router.get("/{exception_id}", response_model=APIResponse)
-async def get_transport_exception(
-    exception_id: str,
-    db: AsyncSession = Depends(get_db),
-):
-    from sqlalchemy import select
-    from app.models.exception import TransportException
-
-    result = await db.execute(select(TransportException).where(TransportException.id == exception_id))
-    exception = result.scalar_one_or_none()
-    if not exception:
-        return APIResponse(code=404, message="异常记录不存在")
-    return success_response(exception)
-
-
-@router.post("/{exception_id}/reassignment", response_model=APIResponse)
-async def generate_reassignment(
-    exception_id: str,
-    db: AsyncSession = Depends(get_db),
-):
-    from sqlalchemy import select
-    from app.models.exception import TransportException
-
-    result = await db.execute(select(TransportException).where(TransportException.id == exception_id))
-    exception = result.scalar_one_or_none()
-    if not exception:
-        return APIResponse(code=404, message="异常记录不存在")
-
-    proposal = await ExceptionService.generate_reassignment_proposal(db, exception.order_id, exception)
-    return success_response(proposal, "改派方案已生成")
-
-
-@router.post("/reassignments/{proposal_id}/confirm", response_model=APIResponse)
-async def confirm_reassignment(
-    proposal_id: str,
-    plan_index: int,
-    confirmer_id: int,
-    db: AsyncSession = Depends(get_db),
-):
-    result = await ExceptionService.confirm_reassignment(db, proposal_id, plan_index, confirmer_id)
-    return success_response(result, "改派已确认")
-
-
 @router.post("/detect/delay", response_model=APIResponse)
 async def detect_delay(
     segment_id: str,
@@ -184,3 +141,46 @@ async def assign_work_order_to_nearest_station(
 ):
     result = await ExceptionService.assign_work_order_to_nearest(db, work_order_id, city)
     return success_response(result, "工单已分配")
+
+
+@router.post("/reassignments/{proposal_id}/confirm", response_model=APIResponse)
+async def confirm_reassignment(
+    proposal_id: str,
+    plan_index: int,
+    confirmer_id: int,
+    db: AsyncSession = Depends(get_db),
+):
+    result = await ExceptionService.confirm_reassignment(db, proposal_id, plan_index, confirmer_id)
+    return success_response(result, "改派已确认")
+
+
+@router.get("/{exception_id}", response_model=APIResponse)
+async def get_transport_exception(
+    exception_id: str,
+    db: AsyncSession = Depends(get_db),
+):
+    from sqlalchemy import select
+    from app.models.exception import TransportException
+
+    result = await db.execute(select(TransportException).where(TransportException.id == exception_id))
+    exception = result.scalar_one_or_none()
+    if not exception:
+        return APIResponse(code=404, message="异常记录不存在")
+    return success_response(exception)
+
+
+@router.post("/{exception_id}/reassignment", response_model=APIResponse)
+async def generate_reassignment(
+    exception_id: str,
+    db: AsyncSession = Depends(get_db),
+):
+    from sqlalchemy import select
+    from app.models.exception import TransportException
+
+    result = await db.execute(select(TransportException).where(TransportException.id == exception_id))
+    exception = result.scalar_one_or_none()
+    if not exception:
+        return APIResponse(code=404, message="异常记录不存在")
+
+    proposal = await ExceptionService.generate_reassignment_proposal(db, exception.order_id, exception)
+    return success_response(proposal, "改派方案已生成")
