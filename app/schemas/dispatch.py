@@ -59,6 +59,7 @@ class SegmentResponse(BaseModel):
 
 class TransportPlanResponse(BaseModel):
     id: Optional[str] = None
+    plan_no: Optional[str] = None
     order_id: str
     plan_name: str
     total_distance: Optional[float] = None
@@ -68,7 +69,11 @@ class TransportPlanResponse(BaseModel):
     mode_combinations: Optional[str] = None
     transit_count: int = 0
     is_cross_border: bool = False
-    score: ScoreBreakdown
+    reliability_score: float = 0.0
+    cost_score: float = 0.0
+    time_score: float = 0.0
+    overall_score: float = 0.0
+    score: Optional[ScoreBreakdown] = None
     rank: Optional[int] = None
     is_selected: bool = False
     segments: List[SegmentResponse]

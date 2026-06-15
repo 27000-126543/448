@@ -7,7 +7,7 @@ from app.schemas.common import APIResponse, success_response
 from app.services.customs_service import CustomsService
 from app.services.order_service import OrderService
 
-router = APIRouter(prefix="/customs", tags=["海关通关"])
+router = APIRouter(tags=["海关通关"])
 
 
 @router.post("/declarations", response_model=APIResponse)

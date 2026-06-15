@@ -531,13 +531,28 @@ class ReportService:
         filters: Optional[Dict[str, Any]] = None,
     ) -> bytes:
         wb = Workbook()
-        ws = wb.active
-        ws.title = "运营报表"
 
-        header_font = Font(name="微软雅黑", size=12, bold=True, color="FFFFFF")
+        report_obj = report_data.get("report")
+        report_type = report_data.get("type", "daily")
+
+        metrics = {}
+        if report_obj:
+            for col in report_obj.__table__.columns:
+                key = col.name
+                val = getattr(report_obj, key, None)
+                if val is not None:
+                    metrics[key] = val
+
+        ws = wb.active
+        ws.title = "运营总览"
+
+        title_font = Font(name="微软雅黑", size=16, bold=True)
+        header_font = Font(name="微软雅黑", size=11, bold=True, color="FFFFFF")
         header_fill = PatternFill(start_color="4472C4", end_color="4472C4", fill_type="solid")
-        header_alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+        section_font = Font(name="微软雅黑", size=11, bold=True)
+        section_fill = PatternFill(start_color="D9E2F3", end_color="D9E2F3", fill_type="solid")
         cell_alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+        left_alignment = Alignment(horizontal="left", vertical="center", wrap_text=True)
         thin_border = Border(
             left=Side(style="thin"),
             right=Side(style="thin"),
@@ -545,105 +560,193 @@ class ReportService:
             bottom=Side(style="thin"),
         )
 
-        ws.merge_cells("A1:L1")
-        ws["A1"] = "多式联运运营报表"
-        ws["A1"].font = Font(name="微软雅黑", size=16, bold=True)
+        ws.merge_cells("A1:D1")
+        title_text = "多式联运运营日报" if report_type == "daily" else "多式联运运营月报"
+        if report_data.get("report_date"):
+            title_text += f" - {report_data['report_date']}"
+        elif report_data.get("report_month"):
+            title_text += f" - {report_data['report_month']}"
+        ws["A1"] = title_text
+        ws["A1"].font = title_font
         ws["A1"].alignment = Alignment(horizontal="center", vertical="center")
+        ws.row_dimensions[1].height = 28
 
-        filter_row = 3
-        filter_col = 1
+        current_row = 3
         if filters:
-            ws.cell(row=filter_row, column=filter_col, value="筛选条件:")
-            ws.cell(row=filter_row, column=filter_col).font = Font(bold=True)
-            filter_col += 1
-            filter_text_parts = []
+            filter_parts = []
             if filters.get("route"):
-                filter_text_parts.append(f"线路: {filters['route']}")
-            if filters.get("shipper"):
-                filter_text_parts.append(f"货主: {filters['shipper']}")
-            if filters.get("month"):
-                filter_text_parts.append(f"月份: {filters['month']}")
+                filter_parts.append(f"线路: {filters['route']}")
+            if filters.get("shipper_id"):
+                filter_parts.append(f"货主ID: {filters['shipper_id']}")
             if filters.get("start_date"):
-                filter_text_parts.append(f"开始日期: {filters['start_date']}")
+                filter_parts.append(f"开始日期: {filters['start_date']}")
             if filters.get("end_date"):
-                filter_text_parts.append(f"结束日期: {filters['end_date']}")
-            ws.cell(row=filter_row, column=filter_col, value="; ".join(filter_text_parts) or "无")
+                filter_parts.append(f"结束日期: {filters['end_date']}")
+            if filter_parts:
+                ws.cell(row=current_row, column=1, value="筛选条件：").font = section_font
+                ws.merge_cells(start_row=current_row, start_column=2, end_row=current_row, end_column=4)
+                ws.cell(row=current_row, column=2, value="  ".join(filter_parts)).alignment = left_alignment
+                current_row += 1
 
-        headers = [
-            "指标类别", "指标名称", "数值", "单位",
-            "指标类别", "指标名称", "数值", "单位",
-            "指标类别", "指标名称", "数值", "单位",
+        current_row += 1
+
+        sections = [
+            {
+                "name": "一、订单统计",
+                "items": [
+                    ("总订单数", metrics.get("total_orders", 0), "单"),
+                    ("新增订单", metrics.get("new_orders", 0), "单"),
+                    ("已完成订单", metrics.get("completed_orders", 0), "单"),
+                    ("取消订单", metrics.get("cancelled_orders", 0), "单"),
+                    ("异常订单", metrics.get("exception_orders", 0), "单"),
+                    ("在途订单", metrics.get("in_transit_orders", 0), "单"),
+                ],
+            },
+            {
+                "name": "二、各运输方式订单量",
+                "items": [
+                    ("公路运输订单", metrics.get("road_orders", 0), "单"),
+                    ("铁路运输订单", metrics.get("rail_orders", 0), "单"),
+                    ("水路运输订单", metrics.get("water_orders", 0), "单"),
+                    ("航空运输订单", metrics.get("air_orders", 0), "单"),
+                    ("多式联运订单", metrics.get("multimodal_orders", 0), "单"),
+                ],
+            },
+            {
+                "name": "三、各运输方式准时率",
+                "items": [
+                    ("公路准时率", metrics.get("road_on_time_rate", 0), "%"),
+                    ("铁路准时率", metrics.get("rail_on_time_rate", 0), "%"),
+                    ("水路准时率", metrics.get("water_on_time_rate", 0), "%"),
+                    ("航空准时率", metrics.get("air_on_time_rate", 0), "%"),
+                    ("整体准时率", metrics.get("overall_on_time_rate", 0), "%"),
+                ],
+            },
+            {
+                "name": "四、换装效率",
+                "items": [
+                    ("平均换装时间", metrics.get("average_handover_time_minutes", 0), "分钟"),
+                    ("交接总数", metrics.get("total_handover_count", 0), "次"),
+                    ("交接异常数", metrics.get("handover_exception_count", 0), "次"),
+                    ("交接异常率", metrics.get("handover_exception_rate", 0), "%"),
+                ],
+            },
+            {
+                "name": "五、通关统计",
+                "items": [
+                    ("申报数量", metrics.get("customs_declarations", 0), "票"),
+                    ("已通关", metrics.get("customs_cleared", 0), "票"),
+                    ("待处理", metrics.get("customs_pending", 0), "票"),
+                    ("平均通关时长", metrics.get("customs_avg_duration_hours", 0), "小时"),
+                    ("通关异常数", metrics.get("customs_exception_count", 0), "票"),
+                ],
+            },
+            {
+                "name": "六、费用结算",
+                "items": [
+                    ("结算总金额", metrics.get("total_settlement_amount", 0), "元"),
+                    ("已生成结算单", metrics.get("settlement_generated", 0), "单"),
+                    ("已确认结算", metrics.get("settlement_confirmed", 0), "单"),
+                    ("争议结算", metrics.get("settlement_disputed", 0), "单"),
+                    ("已支付", metrics.get("settlement_paid", 0), "单"),
+                    ("结算完成率", metrics.get("settlement_rate", 0), "%"),
+                ],
+            },
+            {
+                "name": "七、异常统计",
+                "items": [
+                    ("延误异常", metrics.get("delay_exceptions", 0), "起"),
+                    ("货损异常", metrics.get("damage_exceptions", 0), "起"),
+                    ("偏离异常", metrics.get("deviation_exceptions", 0), "起"),
+                    ("改派次数", metrics.get("reassignment_count", 0), "次"),
+                    ("改派成功率", metrics.get("reassignment_success_rate", 0), "%"),
+                ],
+            },
         ]
 
-        header_row = 5
-        for col, header in enumerate(headers, start=1):
-            cell = ws.cell(row=header_row, column=col, value=header)
-            cell.font = header_font
-            cell.fill = header_fill
-            cell.alignment = header_alignment
+        for section in sections:
+            ws.merge_cells(start_row=current_row, start_column=1, end_row=current_row, end_column=4)
+            cell = ws.cell(row=current_row, column=1, value=section["name"])
+            cell.font = section_font
+            cell.fill = section_fill
+            cell.alignment = left_alignment
             cell.border = thin_border
+            for c in range(2, 5):
+                ws.cell(row=current_row, column=c).fill = section_fill
+                ws.cell(row=current_row, column=c).border = thin_border
+            current_row += 1
 
-        metrics_groups = [
-            ("订单统计", "总订单数", report_data.get("total_orders", 0), "单"),
-            ("订单统计", "新增订单", report_data.get("new_orders", 0), "单"),
-            ("订单统计", "已完成订单", report_data.get("completed_orders", 0), "单"),
-            ("订单统计", "取消订单", report_data.get("cancelled_orders", 0), "单"),
-            ("订单统计", "异常订单", report_data.get("exception_orders", 0), "单"),
-            ("订单统计", "在途订单", report_data.get("in_transit_orders", 0), "单"),
-            ("运输方式", "公路运输订单", report_data.get("road_orders", 0), "单"),
-            ("运输方式", "铁路运输订单", report_data.get("rail_orders", 0), "单"),
-            ("运输方式", "水路运输订单", report_data.get("water_orders", 0), "单"),
-            ("运输方式", "航空运输订单", report_data.get("air_orders", 0), "单"),
-            ("准时率", "公路准时率", report_data.get("road_on_time_rate", 0), "%"),
-            ("准时率", "铁路准时率", report_data.get("rail_on_time_rate", 0), "%"),
-            ("准时率", "水路准时率", report_data.get("water_on_time_rate", 0), "%"),
-            ("准时率", "航空准时率", report_data.get("air_on_time_rate", 0), "%"),
-            ("准时率", "整体准时率", report_data.get("overall_on_time_rate", 0), "%"),
-            ("换装效率", "平均换装时间", report_data.get("average_handover_time_minutes", 0), "分钟"),
-            ("换装效率", "交接总数", report_data.get("total_handover_count", 0), "次"),
-            ("换装效率", "交接异常数", report_data.get("handover_exception_count", 0), "次"),
-            ("换装效率", "交接异常率", report_data.get("handover_exception_rate", 0), "%"),
-            ("通关统计", "申报数量", report_data.get("customs_declarations", 0), "票"),
-            ("通关统计", "已通关", report_data.get("customs_cleared", 0), "票"),
-            ("通关统计", "待处理", report_data.get("customs_pending", 0), "票"),
-            ("通关统计", "平均通关时长", report_data.get("customs_avg_duration_hours", 0), "小时"),
-            ("通关统计", "通关异常数", report_data.get("customs_exception_count", 0), "票"),
-            ("费用结算", "结算总金额", report_data.get("total_settlement_amount", 0), "元"),
-            ("费用结算", "已生成结算单", report_data.get("settlement_generated", 0), "单"),
-            ("费用结算", "已确认结算", report_data.get("settlement_confirmed", 0), "单"),
-            ("费用结算", "争议结算", report_data.get("settlement_disputed", 0), "单"),
-            ("费用结算", "已支付", report_data.get("settlement_paid", 0), "单"),
-            ("费用结算", "结算完成率", report_data.get("settlement_rate", 0), "%"),
-            ("异常统计", "延误异常", report_data.get("delay_exceptions", 0), "起"),
-            ("异常统计", "货损异常", report_data.get("damage_exceptions", 0), "起"),
-            ("异常统计", "偏离异常", report_data.get("deviation_exceptions", 0), "起"),
-        ]
+            for name, value, unit in section["items"]:
+                ws.cell(row=current_row, column=1, value="").border = thin_border
+                name_cell = ws.cell(row=current_row, column=2, value=name)
+                name_cell.alignment = left_alignment
+                name_cell.border = thin_border
+                value_cell = ws.cell(row=current_row, column=3, value=value)
+                value_cell.alignment = cell_alignment
+                value_cell.border = thin_border
+                unit_cell = ws.cell(row=current_row, column=4, value=unit)
+                unit_cell.alignment = cell_alignment
+                unit_cell.border = thin_border
+                current_row += 1
 
-        row = header_row + 1
-        for i in range(0, len(metrics_groups), 3):
-            col_group = 1
-            for j in range(3):
-                if i + j < len(metrics_groups):
-                    category, name, value, unit = metrics_groups[i + j]
-                    ws.cell(row=row, column=col_group, value=category).border = thin_border
-                    ws.cell(row=row, column=col_group + 1, value=name).border = thin_border
-                    ws.cell(row=row, column=col_group + 2, value=value).border = thin_border
-                    ws.cell(row=row, column=col_group + 3, value=unit).border = thin_border
-                    for c in range(col_group, col_group + 4):
-                        ws.cell(row=row, column=c).alignment = cell_alignment
-                col_group += 4
-            row += 1
+            current_row += 1
 
-        for col_idx in range(1, 13):
-            ws.column_dimensions[get_column_letter(col_idx)].width = 18
-        ws.row_dimensions[1].height = 30
-        ws.row_dimensions[header_row].height = 25
+        ws.column_dimensions["A"].width = 4
+        ws.column_dimensions["B"].width = 28
+        ws.column_dimensions["C"].width = 18
+        ws.column_dimensions["D"].width = 12
+
+        if report_type == "monthly" and report_obj:
+            ws2 = wb.create_sheet("月度运输方式统计")
+            ReportService._add_monthly_mode_sheet(ws2, report_obj, header_font, header_fill, cell_alignment, thin_border)
 
         output = io.BytesIO()
         wb.save(output)
         output.seek(0)
 
         return output.getvalue()
+
+    @staticmethod
+    def _add_monthly_mode_sheet(ws, report_obj, header_font, header_fill, cell_alignment, thin_border):
+        headers = ["运输方式", "订单数", "营收(元)", "占比(%)"]
+        for col, header in enumerate(headers, start=1):
+            cell = ws.cell(row=1, column=col, value=header)
+            cell.font = header_font
+            cell.fill = header_fill
+            cell.alignment = cell_alignment
+            cell.border = thin_border
+
+        mode_stats = getattr(report_obj, "mode_stats", {}) or {}
+        total_orders = getattr(report_obj, "total_orders", 0) or 0
+
+        mode_names = {
+            "road": "公路",
+            "rail": "铁路",
+            "water": "水路",
+            "air": "航空",
+        }
+
+        row = 2
+        for mode_key, mode_data in mode_stats.items():
+            if isinstance(mode_data, dict):
+                orders = mode_data.get("orders", 0)
+                revenue = mode_data.get("revenue", 0)
+            else:
+                orders = mode_data
+                revenue = 0
+
+            percentage = round(orders / total_orders * 100, 2) if total_orders > 0 else 0
+
+            ws.cell(row=row, column=1, value=mode_names.get(mode_key, mode_key)).border = thin_border
+            ws.cell(row=row, column=2, value=orders).border = thin_border
+            ws.cell(row=row, column=3, value=revenue).border = thin_border
+            ws.cell(row=row, column=4, value=percentage).border = thin_border
+            for c in range(1, 5):
+                ws.cell(row=row, column=c).alignment = cell_alignment
+            row += 1
+
+        for col_idx in range(1, 5):
+            ws.column_dimensions[get_column_letter(col_idx)].width = 18
 
     @staticmethod
     async def get_report_statistics(

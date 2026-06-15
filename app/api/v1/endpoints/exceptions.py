@@ -7,7 +7,7 @@ from app.schemas.common import APIResponse, success_response
 from app.services.exception_service import ExceptionService
 from app.schemas.exception import TransportExceptionCreate, WorkOrderCreate
 
-router = APIRouter(prefix="/exceptions", tags=["异常管理"])
+router = APIRouter(tags=["异常管理"])
 
 
 @router.post("", response_model=APIResponse)

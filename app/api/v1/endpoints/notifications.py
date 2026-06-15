@@ -6,7 +6,7 @@ from app.core.database import get_db
 from app.schemas.common import APIResponse, success_response
 from app.services.notification_service import NotificationService
 
-router = APIRouter(prefix="/notifications", tags=["通知推送"])
+router = APIRouter(tags=["通知推送"])
 
 
 @router.get("", response_model=APIResponse)

@@ -7,7 +7,7 @@ from app.schemas.common import APIResponse, success_response
 from app.services.settlement_service import SettlementService
 from app.schemas.settlement import SettlementConfirmRequest, SettlementDisputeRequest, SettlementDisputeResolveRequest
 
-router = APIRouter(prefix="/settlements", tags=["费用结算"])
+router = APIRouter(tags=["费用结算"])
 
 
 @router.post("/orders/{order_id}/generate", response_model=APIResponse)

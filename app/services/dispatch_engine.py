@@ -3,12 +3,12 @@ import math
 import random
 from typing import List, Optional, Dict, Any, Tuple
 from datetime import datetime, timedelta
-from sqlalchemy import select, and_, or_
+from sqlalchemy import select, and_, or_, delete
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.transport import TransportPlan, TransportSegment, TransportResource, Station
 from app.models.order import Order
-from app.schemas.common import TransportMode
+from app.schemas.common import TransportMode, OrderStatus
 from app.schemas.dispatch import (
     TransportPlanResponse,
     SegmentResponse,
@@ -16,6 +16,9 @@ from app.schemas.dispatch import (
     DispatchResult,
     ResourceAllocation,
 )
+from app.schemas.order import OrderStatusUpdate
+from app.services.order_service import OrderService
+from app.core.events import event_bus, EventMessage, EventType, EventRecipientType
 
 
 MODE_SPEED = {
@@ -40,6 +43,18 @@ MODE_RELIABILITY = {
 }
 
 CITY_DISTANCE_CACHE: Dict[Tuple[str, str], float] = {}
+
+
+def _generate_plan_no() -> str:
+    now = datetime.now()
+    prefix = "TP" + now.strftime("%Y%m%d%H%M%S")
+    return prefix + uuid.uuid4().hex[:6].upper()
+
+
+def _generate_segment_no() -> str:
+    now = datetime.now()
+    prefix = "TS" + now.strftime("%Y%m%d%H%M%S")
+    return prefix + uuid.uuid4().hex[:6].upper()
 
 
 class DispatchEngine:
@@ -271,6 +286,19 @@ class DispatchEngine:
         return "+".join(mode_names.get(m, m.value) for m in modes)
 
     @staticmethod
+    def _get_transfer_city(origin: str, dest: str, mode: TransportMode) -> str:
+        transfer_map = {
+            (TransportMode.ROAD, TransportMode.RAIL): "铁路枢纽",
+            (TransportMode.RAIL, TransportMode.ROAD): "铁路枢纽",
+            (TransportMode.ROAD, TransportMode.AIR): "航空港",
+            (TransportMode.AIR, TransportMode.ROAD): "航空港",
+            (TransportMode.ROAD, TransportMode.WATER): "港口",
+            (TransportMode.WATER, TransportMode.ROAD): "港口",
+        }
+        suffix = transfer_map.get((mode, mode), "中转站")
+        return f"{origin}至{dest}{suffix}"
+
+    @staticmethod
     async def generate_transport_plans(
         db: AsyncSession,
         order: Order,
@@ -289,10 +317,21 @@ class DispatchEngine:
             is_cross_border=order.is_cross_border or False,
         )
 
-        plans: List[TransportPlanResponse] = []
+        await db.execute(
+            delete(TransportPlan).where(
+                TransportPlan.order_id == order.id,
+                TransportPlan.is_selected == False,
+            )
+        )
+
+        plan_responses: List[TransportPlanResponse] = []
+        plan_ids = []
 
         for combo_idx, mode_combo in enumerate(mode_combinations):
-            segments: List[SegmentResponse] = []
+            plan_id = uuid.uuid4().hex
+            plan_no = _generate_plan_no()
+
+            segments_data = []
             total_distance = 0.0
             total_cost = 0.0
             total_duration = 0.0
@@ -300,10 +339,14 @@ class DispatchEngine:
             current_city = origin_city
             transit_count = max(0, len(mode_combo) - 1)
 
+            db_segments = []
+
             for seg_idx, mode in enumerate(mode_combo):
                 is_last = seg_idx == len(mode_combo) - 1
                 seg_origin = current_city
-                seg_dest = dest_city if is_last else DispatchEngine._get_transfer_city(current_city, dest_city, mode)
+                seg_dest = dest_city if is_last else DispatchEngine._get_transfer_city(
+                    current_city, dest_city, mode
+                )
 
                 distance, duration = DispatchEngine.estimate_distance_duration(
                     seg_origin, seg_dest, mode
@@ -331,11 +374,11 @@ class DispatchEngine:
                     volume=volume,
                 )
 
-                resource_allocation = None
                 resource_id = None
                 resource_code = None
                 carrier_id = None
                 carrier_name = None
+                resource_allocation = None
 
                 if resource:
                     resource_id = resource.id
@@ -356,7 +399,10 @@ class DispatchEngine:
                         reliability_score=resource.reliability_score or 80.0,
                     )
 
-                segment = SegmentResponse(
+                seg_id = uuid.uuid4().hex
+
+                segment_resp = SegmentResponse(
+                    id=seg_id,
                     segment_order=seg_idx + 1,
                     mode=mode,
                     origin_city=seg_origin,
@@ -382,7 +428,42 @@ class DispatchEngine:
                     },
                     resource_allocation=resource_allocation,
                 )
-                segments.append(segment)
+                segments_data.append(segment_resp)
+
+                db_segment = TransportSegment(
+                    id=seg_id,
+                    plan_id=plan_id,
+                    order_id=order.id,
+                    segment_order=seg_idx + 1,
+                    mode=mode.value,
+                    origin_city=seg_origin,
+                    origin_address=order.origin_address if seg_idx == 0 else None,
+                    origin_lat=order.origin_lat if seg_idx == 0 else None,
+                    origin_lng=order.origin_lng if seg_idx == 0 else None,
+                    destination_city=seg_dest,
+                    destination_address=order.destination_address if is_last else None,
+                    destination_lat=order.destination_lat if is_last else None,
+                    destination_lng=order.destination_lng if is_last else None,
+                    resource_id=resource_id,
+                    resource_code=resource_code,
+                    carrier_id=carrier_id,
+                    carrier_name=carrier_name,
+                    planned_departure_time=departure_time,
+                    planned_arrival_time=arrival_time,
+                    distance_km=distance,
+                    duration_hours=round(duration + customs_buffer, 2),
+                    assigned_weight=weight,
+                    assigned_volume=volume,
+                    cost=segment_cost,
+                    cost_breakdown={
+                        "weight_cost": round(weight_cost, 2),
+                        "volume_cost": round(volume_cost, 2),
+                        "base_fee": round(base_rate * 50, 2),
+                        "customs_fee": round(customs_buffer * 10, 2) if customs_buffer > 0 else 0,
+                    },
+                    status="pending",
+                )
+                db_segments.append(db_segment)
 
                 total_distance += distance
                 total_cost += segment_cost
@@ -393,15 +474,17 @@ class DispatchEngine:
             estimated_delivery = pickup_time + timedelta(hours=total_duration)
             mode_combo_str = DispatchEngine._plan_mode_names(mode_combo)
 
-            plan_data = {
+            plan_data_dict = {
                 "total_cost": total_cost,
                 "estimated_duration_hours": total_duration,
                 "transit_count": transit_count,
-                "segments": [{"mode": s.mode} for s in segments],
+                "segments": [{"mode": s.mode} for s in segments_data],
             }
-            score = DispatchEngine.calculate_plan_score(plan_data, order)
+            score = DispatchEngine.calculate_plan_score(plan_data_dict, order)
 
             plan = TransportPlanResponse(
+                id=plan_id,
+                plan_no=plan_no,
                 order_id=order.id,
                 plan_name=f"方案{combo_idx + 1}-{mode_combo_str}",
                 total_distance=round(total_distance, 2),
@@ -411,35 +494,127 @@ class DispatchEngine:
                 mode_combinations=mode_combo_str,
                 transit_count=transit_count,
                 is_cross_border=order.is_cross_border or False,
+                reliability_score=score.reliability_score,
+                cost_score=score.cost_score,
+                time_score=score.time_score,
+                overall_score=score.overall_score,
                 score=score,
-                segments=segments,
+                segments=segments_data,
             )
-            plans.append(plan)
+            plan_responses.append(plan)
+            plan_ids.append(plan_id)
 
-        plans.sort(key=lambda p: p.score.overall_score, reverse=True)
-        for idx, plan in enumerate(plans):
+            db_plan = TransportPlan(
+                id=plan_id,
+                order_id=order.id,
+                plan_name=plan.plan_name,
+                total_distance=round(total_distance, 2),
+                total_cost=round(total_cost, 2),
+                estimated_duration_hours=round(total_duration, 2),
+                estimated_delivery_time=estimated_delivery,
+                mode_combinations=mode_combo_str,
+                transit_count=transit_count,
+                is_cross_border=order.is_cross_border or False,
+                reliability_score=score.reliability_score,
+                cost_score=score.cost_score,
+                time_score=score.time_score,
+                overall_score=score.overall_score,
+                is_selected=False,
+                is_active=True,
+            )
+            db.add(db_plan)
+            for seg in db_segments:
+                db.add(seg)
+
+        plan_responses.sort(key=lambda p: p.overall_score, reverse=True)
+        for idx, plan in enumerate(plan_responses):
             plan.rank = idx + 1
 
-        recommended_plan_id = plans[0].id if plans and plans[0].id else None
+        plan_responses.sort(key=lambda p: p.rank)
+        for idx, plan_resp in enumerate(plan_responses):
+            stmt = select(TransportPlan).where(TransportPlan.id == plan_resp.id)
+            result = await db.execute(stmt)
+            db_plan = result.scalar_one_or_none()
+            if db_plan:
+                db_plan.rank = idx + 1
+
+        recommended_plan_id = plan_responses[0].id if plan_responses else None
+
+        await db.commit()
+
+        await OrderService.update_status(db, order.id, OrderStatusUpdate(
+            status=OrderStatus.PLANNING,
+            reason="生成运输方案中",
+        ))
+
+        await event_bus.publish(EventMessage(
+            event_type=EventType.DISPATCH_PLAN_GENERATED,
+            order_id=order.id,
+            data={
+                "order_id": order.id,
+                "order_no": order.order_no,
+                "plans_count": len(plan_responses),
+                "recommended_plan_id": recommended_plan_id,
+            },
+            recipients=[EventRecipientType.SHIPPER, EventRecipientType.DISPATCH_CENTER],
+        ))
 
         return DispatchResult(
             order_id=order.id,
             order_no=order.order_no,
-            plans_count=len(plans),
-            plans=plans,
+            plans_count=len(plan_responses),
+            plans=plan_responses,
             recommended_plan_id=recommended_plan_id,
-            notes=f"已生成{len(plans)}个运输方案，按综合评分排序",
+            notes=f"已生成{len(plan_responses)}个运输方案，按综合评分排序",
         )
 
     @staticmethod
-    def _get_transfer_city(origin: str, dest: str, mode: TransportMode) -> str:
-        transfer_map = {
-            (TransportMode.ROAD, TransportMode.RAIL): "铁路枢纽",
-            (TransportMode.RAIL, TransportMode.ROAD): "铁路枢纽",
-            (TransportMode.ROAD, TransportMode.AIR): "航空港",
-            (TransportMode.AIR, TransportMode.ROAD): "航空港",
-            (TransportMode.ROAD, TransportMode.WATER): "港口",
-            (TransportMode.WATER, TransportMode.ROAD): "港口",
-        }
-        suffix = transfer_map.get((mode, mode), "中转站")
-        return f"{origin}至{dest}{suffix}"
+    async def select_plan(
+        db: AsyncSession,
+        order: Order,
+        plan_id: str,
+    ) -> TransportPlan:
+        stmt = select(TransportPlan).where(
+            TransportPlan.id == plan_id,
+            TransportPlan.order_id == order.id,
+        )
+        result = await db.execute(stmt)
+        plan = result.scalar_one_or_none()
+        if not plan:
+            raise ValueError("运输方案不存在")
+
+        await db.execute(
+            TransportPlan.__table__.update()
+            .where(TransportPlan.order_id == order.id)
+            .values(is_selected=False)
+        )
+
+        plan.is_selected = True
+
+        order.selected_plan_id = plan_id
+        order.total_cost = plan.total_cost
+        order.estimated_delivery_time = plan.estimated_delivery_time
+
+        await OrderService.update_status(db, order.id, OrderStatusUpdate(
+            status=OrderStatus.PLANNED,
+            reason="已选定运输方案",
+        ))
+
+        await db.commit()
+        await db.refresh(plan)
+        await db.refresh(order)
+
+        await event_bus.publish(EventMessage(
+            event_type=EventType.RESOURCE_ASSIGNED,
+            order_id=order.id,
+            data={
+                "order_id": order.id,
+                "order_no": order.order_no,
+                "plan_id": plan_id,
+                "total_cost": plan.total_cost,
+                "estimated_delivery_time": plan.estimated_delivery_time.isoformat() if plan.estimated_delivery_time else None,
+            },
+            recipients=[EventRecipientType.SHIPPER, EventRecipientType.CARRIER, EventRecipientType.DISPATCH_CENTER],
+        ))
+
+        return plan

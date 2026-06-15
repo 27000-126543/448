@@ -1,14 +1,17 @@
-from typing import Optional
+from typing import Optional, List
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import select
 
 from app.core.database import get_db
 from app.schemas.common import APIResponse, success_response
 from app.services.order_service import OrderService
 from app.services.dispatch_engine import DispatchEngine
 from app.services.conflict_resolver import ConflictResolver
+from app.models.transport import TransportPlan, TransportSegment
+from app.schemas.dispatch import TransportPlanResponse, SegmentResponse
 
-router = APIRouter(prefix="/dispatch", tags=["智能调度"])
+router = APIRouter(tags=["智能调度"])
 
 
 @router.post("/orders/{order_id}/plans", response_model=APIResponse)
@@ -17,8 +20,8 @@ async def generate_transport_plans(
     db: AsyncSession = Depends(get_db),
 ):
     order = await OrderService.get_order(db, order_id)
-    plans = await DispatchEngine.generate_transport_plans(db, order)
-    return success_response(plans, "联运方案生成成功")
+    result = await DispatchEngine.generate_transport_plans(db, order)
+    return success_response(result, "联运方案生成成功")
 
 
 @router.get("/orders/{order_id}/plans", response_model=APIResponse)
@@ -26,16 +29,57 @@ async def get_order_transport_plans(
     order_id: str,
     db: AsyncSession = Depends(get_db),
 ):
-    from sqlalchemy import select
-    from app.models.transport import TransportPlan
-
-    result = await db.execute(
+    stmt = (
         select(TransportPlan)
-        .where(TransportPlan.order_id == order_id)
-        .order_by(TransportPlan.rank.asc())
+        .where(TransportPlan.order_id == order_id, TransportPlan.is_active == True)
+        .order_by(TransportPlan.rank.asc().nullslast(), TransportPlan.created_at.desc())
     )
+    result = await db.execute(stmt)
     plans = list(result.scalars().all())
-    return success_response(plans)
+
+    plan_responses = []
+    for plan in plans:
+        seg_stmt = (
+            select(TransportSegment)
+            .where(TransportSegment.plan_id == plan.id)
+            .order_by(TransportSegment.segment_order.asc())
+        )
+        seg_result = await db.execute(seg_stmt)
+        segments = list(seg_result.scalars().all())
+
+        segment_responses = [
+            SegmentResponse.model_validate(seg) for seg in segments
+        ]
+
+        plan_resp = TransportPlanResponse(
+            id=plan.id,
+            plan_no=getattr(plan, "plan_no", None),
+            order_id=plan.order_id,
+            plan_name=plan.plan_name,
+            total_distance=plan.total_distance,
+            total_cost=plan.total_cost,
+            estimated_duration_hours=plan.estimated_duration_hours,
+            estimated_delivery_time=plan.estimated_delivery_time,
+            mode_combinations=plan.mode_combinations,
+            transit_count=plan.transit_count,
+            is_cross_border=plan.is_cross_border,
+            reliability_score=plan.reliability_score or 0,
+            cost_score=plan.cost_score or 0,
+            time_score=plan.time_score or 0,
+            overall_score=plan.overall_score or 0,
+            rank=plan.rank,
+            is_selected=plan.is_selected,
+            segments=segment_responses,
+            created_at=plan.created_at,
+        )
+        plan_responses.append(plan_resp)
+
+    data = {
+        "items": plan_responses,
+        "total": len(plan_responses),
+        "order_id": order_id,
+    }
+    return success_response(data)
 
 
 @router.post("/orders/{order_id}/plans/{plan_id}/select", response_model=APIResponse)
@@ -44,41 +88,15 @@ async def select_transport_plan(
     plan_id: str,
     db: AsyncSession = Depends(get_db),
 ):
-    from sqlalchemy import select, update
-    from app.models.transport import TransportPlan
-    from app.models.order import Order
-    from app.schemas.order import OrderStatusUpdate
-    from app.schemas.common import OrderStatus
-
-    result = await db.execute(select(TransportPlan).where(TransportPlan.id == plan_id, TransportPlan.order_id == order_id))
-    plan = result.scalar_one_or_none()
-    if not plan:
-        return APIResponse(code=404, message="运输方案不存在")
-
-    await db.execute(update(TransportPlan).where(TransportPlan.order_id == order_id).values(is_selected=False))
-    plan.is_selected = True
-
     order = await OrderService.get_order(db, order_id)
-    order.selected_plan_id = plan_id
-    order.total_cost = plan.total_cost
-    order.estimated_delivery_time = plan.estimated_delivery_time
-
-    await OrderService.update_status(db, order_id, OrderStatusUpdate(
-        status=OrderStatus.PLANNED,
-        reason="选择运输方案",
-    ))
-
-    await db.commit()
-
-    from app.core.events import event_bus, EventMessage, EventType, EventRecipientType
-    await event_bus.publish(EventMessage(
-        event_type=EventType.DISPATCH_PLAN_GENERATED,
-        order_id=order_id,
-        data={"plan_id": plan_id, "total_cost": plan.total_cost},
-        recipients=[EventRecipientType.SHIPPER, EventRecipientType.DISPATCH_CENTER],
-    ))
-
-    return success_response({"plan_id": plan_id}, "方案已选定")
+    plan = await DispatchEngine.select_plan(db, order, plan_id)
+    return success_response({
+        "plan_id": plan.id,
+        "plan_name": plan.plan_name,
+        "total_cost": plan.total_cost,
+        "estimated_delivery_time": plan.estimated_delivery_time,
+        "order_status": order.status,
+    }, "方案已选定")
 
 
 @router.get("/resources", response_model=APIResponse)
@@ -90,7 +108,7 @@ async def list_transport_resources(
     page_size: int = Query(20, ge=1, le=100),
     db: AsyncSession = Depends(get_db),
 ):
-    from sqlalchemy import select, func, and_
+    from sqlalchemy import func, and_
     from app.models.transport import TransportResource
 
     stmt = select(TransportResource)
@@ -122,27 +140,88 @@ async def list_transport_resources(
 
 @router.post("/conflicts/check", response_model=APIResponse)
 async def check_schedule_conflicts(
-    resource_id: str,
+    plan_id: str,
     db: AsyncSession = Depends(get_db),
 ):
-    from datetime import datetime, timedelta
-    now = datetime.utcnow()
-    future = now + timedelta(days=7)
-    conflicts = await ConflictResolver.check_resource_conflict(db, resource_id, now, future)
-    return success_response({"conflicts": conflicts})
+    seg_stmt = (
+        select(TransportSegment)
+        .where(TransportSegment.plan_id == plan_id)
+        .order_by(TransportSegment.segment_order.asc())
+    )
+    result = await db.execute(seg_stmt)
+    segments = list(result.scalars().all())
+
+    segment_responses = [SegmentResponse.model_validate(seg) for seg in segments]
+    conflicts = []
+    for seg in segments:
+        if seg.resource_id:
+            seg_conflicts = await ConflictResolver.check_resource_conflict(
+                db=db,
+                resource_id=seg.resource_id,
+                start_time=seg.planned_departure_time,
+                end_time=seg.planned_arrival_time,
+                exclude_segment_id=seg.id,
+            )
+            conflicts.extend(seg_conflicts)
+
+    return success_response({
+        "plan_id": plan_id,
+        "has_conflicts": len(conflicts) > 0,
+        "conflicts_count": len(conflicts),
+        "conflicts": conflicts,
+    })
 
 
 @router.post("/conflicts/resolve", response_model=APIResponse)
 async def resolve_conflicts(
-    order_id: str,
+    plan_id: str,
     db: AsyncSession = Depends(get_db),
 ):
-    from sqlalchemy import select
-    from app.models.transport import TransportSegment
+    from sqlalchemy import select as sa_select
+    from datetime import timedelta
 
-    result = await db.execute(
-        select(TransportSegment).where(TransportSegment.order_id == order_id)
+    plan_stmt = sa_select(TransportPlan).where(TransportPlan.id == plan_id)
+    plan_result = await db.execute(plan_stmt)
+    plan = plan_result.scalar_one_or_none()
+    if not plan:
+        return APIResponse(code=404, message="运输方案不存在")
+
+    seg_stmt = (
+        sa_select(TransportSegment)
+        .where(TransportSegment.plan_id == plan_id)
+        .order_by(TransportSegment.segment_order.asc())
     )
-    segments = list(result.scalars().all())
-    result_data = await ConflictResolver.resolve_schedule_conflicts(db, segments)
-    return success_response(result_data)
+    seg_result = await db.execute(seg_stmt)
+    segments = list(seg_result.scalars().all())
+
+    segment_responses = [SegmentResponse.model_validate(seg) for seg in segments]
+    resolution_result = await ConflictResolver.resolve_schedule_conflicts(db, segment_responses)
+
+    if resolution_result.resolution_applied:
+        for adj_seg in resolution_result.adjusted_segments:
+            for orig_seg in segments:
+                if orig_seg.id == adj_seg.id:
+                    orig_seg.planned_departure_time = adj_seg.planned_departure_time
+                    orig_seg.planned_arrival_time = adj_seg.planned_arrival_time
+                    orig_seg.duration_hours = adj_seg.duration_hours
+                    if adj_seg.extra_data:
+                        if orig_seg.extra_data is None:
+                            orig_seg.extra_data = {}
+                        orig_seg.extra_data.update(adj_seg.extra_data)
+                    break
+
+        if resolution_result.adjusted_segments:
+            last_seg = max(resolution_result.adjusted_segments, key=lambda s: s.planned_arrival_time)
+            plan.estimated_delivery_time = last_seg.planned_arrival_time
+
+    await db.commit()
+
+    return success_response({
+        "plan_id": plan_id,
+        "has_conflicts": resolution_result.has_conflicts,
+        "conflicts_count": len(resolution_result.conflicts),
+        "resolution_applied": resolution_result.resolution_applied,
+        "conflicts": resolution_result.conflicts,
+        "notes": resolution_result.notes,
+        "adjusted_segments": resolution_result.adjusted_segments,
+    })

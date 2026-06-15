@@ -7,7 +7,7 @@ from app.schemas.common import APIResponse, success_response
 from app.services.handover_service import HandoverService
 from app.schemas.handover import HandoverCreate, HandoverVerifyRequest
 
-router = APIRouter(prefix="/handovers", tags=["交接管理"])
+router = APIRouter(tags=["交接管理"])
 
 
 @router.post("", response_model=APIResponse)

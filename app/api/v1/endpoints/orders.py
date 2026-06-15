@@ -7,7 +7,7 @@ from app.schemas.common import APIResponse, PaginatedResponse, success_response,
 from app.schemas.order import OrderCreate, OrderUpdate, OrderStatusUpdate, OrderResponse, OrderListQuery
 from app.services.order_service import OrderService
 
-router = APIRouter(prefix="/orders", tags=["订单管理"])
+router = APIRouter(tags=["订单管理"])
 
 
 @router.post("", response_model=APIResponse[OrderResponse])

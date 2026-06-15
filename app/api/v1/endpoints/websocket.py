@@ -3,7 +3,7 @@ from typing import Optional
 
 from app.services.websocket_manager import websocket_manager
 
-router = APIRouter(prefix="/ws", tags=["WebSocket实时推送"])
+router = APIRouter(tags=["WebSocket实时推送"])
 
 
 @router.websocket("")
