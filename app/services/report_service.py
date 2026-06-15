@@ -496,6 +496,210 @@ class ReportService:
                 "revenue": mode_cost,
             }
 
+        handover_stmt = select(Handover).where(
+            and_(
+                Handover.actual_handover_end_time >= start_time,
+                Handover.actual_handover_end_time <= end_time,
+                Handover.status == "completed",
+            )
+        )
+        handover_result = await db.execute(handover_stmt)
+        handovers = list(handover_result.scalars().all())
+        total_handover_count = len(handovers)
+        avg_handover_time = 0.0
+        if handovers:
+            durations = [h.handover_duration_minutes for h in handovers if h.handover_duration_minutes]
+            if durations:
+                avg_handover_time = round(sum(durations) / len(durations), 2)
+        handover_exception_stmt = select(func.count(Handover.id)).where(
+            and_(
+                Handover.updated_at >= start_time,
+                Handover.updated_at <= end_time,
+                Handover.has_exception == True,
+            )
+        )
+        handover_exc_result = await db.execute(handover_exception_stmt)
+        handover_exception_count = handover_exc_result.scalar() or 0
+        handover_exception_rate = round(handover_exception_count / total_handover_count * 100, 2) if total_handover_count > 0 else 0.0
+
+        customs_declarations_stmt = select(func.count(CustomsDeclaration.id)).where(
+            and_(CustomsDeclaration.created_at >= start_time, CustomsDeclaration.created_at <= end_time)
+        )
+        customs_dec_result = await db.execute(customs_declarations_stmt)
+        customs_declarations = customs_dec_result.scalar() or 0
+
+        customs_cleared_stmt = select(func.count(CustomsDeclaration.id)).where(
+            and_(
+                CustomsDeclaration.updated_at >= start_time,
+                CustomsDeclaration.updated_at <= end_time,
+                CustomsDeclaration.status == CustomsStatus.CLEARED.value,
+            )
+        )
+        customs_cleared_result = await db.execute(customs_cleared_stmt)
+        customs_cleared = customs_cleared_result.scalar() or 0
+
+        customs_pending_stmt = select(func.count(CustomsDeclaration.id)).where(
+            CustomsDeclaration.status.in_([
+                CustomsStatus.PENDING_SUBMISSION.value,
+                CustomsStatus.UNDER_REVIEW.value,
+                CustomsStatus.DOCUMENTS_MISSING.value,
+                CustomsStatus.MANUAL_REVIEW.value,
+            ])
+        )
+        customs_pending_result = await db.execute(customs_pending_stmt)
+        customs_pending = customs_pending_result.scalar() or 0
+
+        customs_cleared_all_stmt = select(CustomsDeclaration).where(
+            and_(
+                CustomsDeclaration.status == CustomsStatus.CLEARED.value,
+                CustomsDeclaration.clearance_time.is_not(None),
+                CustomsDeclaration.submission_time.is_not(None),
+            )
+        )
+        customs_cleared_all_result = await db.execute(customs_cleared_all_stmt)
+        customs_cleared_all = list(customs_cleared_all_result.scalars().all())
+        customs_avg_duration = 0.0
+        if customs_cleared_all:
+            durations = []
+            for cd in customs_cleared_all:
+                if cd.clearance_time and cd.submission_time:
+                    duration = (cd.clearance_time - cd.submission_time).total_seconds() / 3600
+                    durations.append(duration)
+            if durations:
+                customs_avg_duration = round(sum(durations) / len(durations), 2)
+
+        customs_exception_stmt = select(func.count(CustomsDeclaration.id)).where(
+            and_(
+                CustomsDeclaration.updated_at >= start_time,
+                CustomsDeclaration.updated_at <= end_time,
+                CustomsDeclaration.status == CustomsStatus.REJECTED.value,
+            )
+        )
+        customs_exc_result = await db.execute(customs_exception_stmt)
+        customs_exception_count = customs_exc_result.scalar() or 0
+
+        total_settlement_stmt = select(func.sum(Settlement.final_amount)).where(
+            and_(Settlement.created_at >= start_time, Settlement.created_at <= end_time)
+        )
+        total_settlement_result = await db.execute(total_settlement_stmt)
+        total_settlement_amount = float(total_settlement_result.scalar() or 0.0)
+
+        settlement_generated_stmt = select(func.count(Settlement.id)).where(
+            and_(Settlement.created_at >= start_time, Settlement.created_at <= end_time)
+        )
+        settlement_gen_result = await db.execute(settlement_generated_stmt)
+        settlement_generated = settlement_gen_result.scalar() or 0
+
+        settlement_confirmed_stmt = select(func.count(Settlement.id)).where(
+            and_(
+                Settlement.updated_at >= start_time,
+                Settlement.updated_at <= end_time,
+                Settlement.status == SettlementStatus.CONFIRMED.value,
+            )
+        )
+        settlement_conf_result = await db.execute(settlement_confirmed_stmt)
+        settlement_confirmed = settlement_conf_result.scalar() or 0
+
+        settlement_disputed_stmt = select(func.count(Settlement.id)).where(
+            and_(
+                Settlement.updated_at >= start_time,
+                Settlement.updated_at <= end_time,
+                Settlement.status == SettlementStatus.DISPUTED.value,
+            )
+        )
+        settlement_disp_result = await db.execute(settlement_disputed_stmt)
+        settlement_disputed = settlement_disp_result.scalar() or 0
+
+        settlement_paid_stmt = select(func.count(Settlement.id)).where(
+            and_(
+                Settlement.paid_at >= start_time,
+                Settlement.paid_at <= end_time,
+                Settlement.status == SettlementStatus.PAID.value,
+            )
+        )
+        settlement_paid_result = await db.execute(settlement_paid_stmt)
+        settlement_paid = settlement_paid_result.scalar() or 0
+
+        settlement_rate = round((settlement_confirmed + settlement_paid) / settlement_generated * 100, 2) if settlement_generated > 0 else 0.0
+
+        delay_exc_stmt = select(func.count(TransportException.id)).where(
+            and_(
+                TransportException.created_at >= start_time,
+                TransportException.created_at <= end_time,
+                TransportException.exception_type == "delay",
+            )
+        )
+        delay_result = await db.execute(delay_exc_stmt)
+        delay_exceptions = delay_result.scalar() or 0
+
+        damage_exc_stmt = select(func.count(TransportException.id)).where(
+            and_(
+                TransportException.created_at >= start_time,
+                TransportException.created_at <= end_time,
+                TransportException.exception_type == "damage",
+            )
+        )
+        damage_result = await db.execute(damage_exc_stmt)
+        damage_exceptions = damage_result.scalar() or 0
+
+        deviation_exc_stmt = select(func.count(TransportException.id)).where(
+            and_(
+                TransportException.created_at >= start_time,
+                TransportException.created_at <= end_time,
+                TransportException.exception_type == "deviation",
+            )
+        )
+        deviation_result = await db.execute(deviation_exc_stmt)
+        deviation_exceptions = deviation_result.scalar() or 0
+
+        cancelled_orders_stmt = select(func.count(Order.id)).where(
+            and_(
+                Order.updated_at >= start_time,
+                Order.updated_at <= end_time,
+                Order.status == OrderStatus.CANCELLED.value,
+            )
+        )
+        cancelled_result = await db.execute(cancelled_orders_stmt)
+        cancelled_orders = cancelled_result.scalar() or 0
+
+        exception_orders_stmt = select(func.count(Order.id)).where(
+            and_(
+                Order.updated_at >= start_time,
+                Order.updated_at <= end_time,
+                Order.status == OrderStatus.EXCEPTION.value,
+            )
+        )
+        exception_result = await db.execute(exception_orders_stmt)
+        exception_orders = exception_result.scalar() or 0
+
+        mode_on_time = {}
+        for mode in [TransportMode.ROAD, TransportMode.RAIL, TransportMode.WATER, TransportMode.AIR]:
+            mode_val = mode.value
+            on_time_stmt = select(func.count(TransportSegment.id)).where(
+                and_(
+                    TransportSegment.mode == mode_val,
+                    TransportSegment.status == "completed",
+                    TransportSegment.actual_arrival_time.is_not(None),
+                    TransportSegment.actual_arrival_time <= TransportSegment.planned_arrival_time,
+                    TransportSegment.actual_arrival_time >= start_time,
+                    TransportSegment.actual_arrival_time <= end_time,
+                )
+            )
+            on_time_result = await db.execute(on_time_stmt)
+            on_time_count = on_time_result.scalar() or 0
+            total_completed_stmt = select(func.count(TransportSegment.id)).where(
+                and_(
+                    TransportSegment.mode == mode_val,
+                    TransportSegment.status == "completed",
+                    TransportSegment.actual_arrival_time >= start_time,
+                    TransportSegment.actual_arrival_time <= end_time,
+                )
+            )
+            total_completed_result = await db.execute(total_completed_stmt)
+            total_completed = total_completed_result.scalar() or 0
+            mode_on_time[f"{mode_val}_on_time_rate"] = round(on_time_count / total_completed * 100, 2) if total_completed > 0 else 0.0
+            mode_on_time[f"{mode_val}_orders"] = mode_stats.get(mode_val, {}).get("orders", 0)
+
         exist_stmt = select(MonthlyReport).where(MonthlyReport.report_month == report_month)
         exist_result = await db.execute(exist_stmt)
         report = exist_result.scalar_one_or_none()
@@ -504,9 +708,37 @@ class ReportService:
             "report_month": report_month,
             "total_orders": total_orders,
             "completed_orders": completed_orders,
+            "cancelled_orders": cancelled_orders,
+            "exception_orders": exception_orders,
             "total_revenue": total_revenue,
             "overall_on_time_rate": overall_on_time_rate,
             "customer_satisfaction_rate": 0.0,
+            "road_orders": mode_on_time.get("road_orders", 0),
+            "rail_orders": mode_on_time.get("rail_orders", 0),
+            "water_orders": mode_on_time.get("water_orders", 0),
+            "air_orders": mode_on_time.get("air_orders", 0),
+            "road_on_time_rate": mode_on_time.get("road_on_time_rate", 0),
+            "rail_on_time_rate": mode_on_time.get("rail_on_time_rate", 0),
+            "water_on_time_rate": mode_on_time.get("water_on_time_rate", 0),
+            "air_on_time_rate": mode_on_time.get("air_on_time_rate", 0),
+            "average_handover_time_minutes": avg_handover_time,
+            "total_handover_count": total_handover_count,
+            "handover_exception_count": handover_exception_count,
+            "handover_exception_rate": handover_exception_rate,
+            "customs_declarations": customs_declarations,
+            "customs_cleared": customs_cleared,
+            "customs_pending": customs_pending,
+            "customs_avg_duration_hours": customs_avg_duration,
+            "customs_exception_count": customs_exception_count,
+            "total_settlement_amount": total_settlement_amount,
+            "settlement_generated": settlement_generated,
+            "settlement_confirmed": settlement_confirmed,
+            "settlement_disputed": settlement_disputed,
+            "settlement_paid": settlement_paid,
+            "settlement_rate": settlement_rate,
+            "delay_exceptions": delay_exceptions,
+            "damage_exceptions": damage_exceptions,
+            "deviation_exceptions": deviation_exceptions,
             "mode_stats": mode_stats,
             "route_stats": {},
             "shipper_stats": {},
@@ -590,79 +822,151 @@ class ReportService:
 
         current_row += 1
 
-        sections = [
-            {
-                "name": "一、订单统计",
-                "items": [
-                    ("总订单数", metrics.get("total_orders", 0), "单"),
-                    ("新增订单", metrics.get("new_orders", 0), "单"),
-                    ("已完成订单", metrics.get("completed_orders", 0), "单"),
-                    ("取消订单", metrics.get("cancelled_orders", 0), "单"),
-                    ("异常订单", metrics.get("exception_orders", 0), "单"),
-                    ("在途订单", metrics.get("in_transit_orders", 0), "单"),
-                ],
-            },
-            {
-                "name": "二、各运输方式订单量",
-                "items": [
-                    ("公路运输订单", metrics.get("road_orders", 0), "单"),
-                    ("铁路运输订单", metrics.get("rail_orders", 0), "单"),
-                    ("水路运输订单", metrics.get("water_orders", 0), "单"),
-                    ("航空运输订单", metrics.get("air_orders", 0), "单"),
-                    ("多式联运订单", metrics.get("multimodal_orders", 0), "单"),
-                ],
-            },
-            {
-                "name": "三、各运输方式准时率",
-                "items": [
-                    ("公路准时率", metrics.get("road_on_time_rate", 0), "%"),
-                    ("铁路准时率", metrics.get("rail_on_time_rate", 0), "%"),
-                    ("水路准时率", metrics.get("water_on_time_rate", 0), "%"),
-                    ("航空准时率", metrics.get("air_on_time_rate", 0), "%"),
-                    ("整体准时率", metrics.get("overall_on_time_rate", 0), "%"),
-                ],
-            },
-            {
-                "name": "四、换装效率",
-                "items": [
-                    ("平均换装时间", metrics.get("average_handover_time_minutes", 0), "分钟"),
-                    ("交接总数", metrics.get("total_handover_count", 0), "次"),
-                    ("交接异常数", metrics.get("handover_exception_count", 0), "次"),
-                    ("交接异常率", metrics.get("handover_exception_rate", 0), "%"),
-                ],
-            },
-            {
-                "name": "五、通关统计",
-                "items": [
-                    ("申报数量", metrics.get("customs_declarations", 0), "票"),
-                    ("已通关", metrics.get("customs_cleared", 0), "票"),
-                    ("待处理", metrics.get("customs_pending", 0), "票"),
-                    ("平均通关时长", metrics.get("customs_avg_duration_hours", 0), "小时"),
-                    ("通关异常数", metrics.get("customs_exception_count", 0), "票"),
-                ],
-            },
-            {
-                "name": "六、费用结算",
-                "items": [
-                    ("结算总金额", metrics.get("total_settlement_amount", 0), "元"),
-                    ("已生成结算单", metrics.get("settlement_generated", 0), "单"),
-                    ("已确认结算", metrics.get("settlement_confirmed", 0), "单"),
-                    ("争议结算", metrics.get("settlement_disputed", 0), "单"),
-                    ("已支付", metrics.get("settlement_paid", 0), "单"),
-                    ("结算完成率", metrics.get("settlement_rate", 0), "%"),
-                ],
-            },
-            {
-                "name": "七、异常统计",
-                "items": [
-                    ("延误异常", metrics.get("delay_exceptions", 0), "起"),
-                    ("货损异常", metrics.get("damage_exceptions", 0), "起"),
-                    ("偏离异常", metrics.get("deviation_exceptions", 0), "起"),
-                    ("改派次数", metrics.get("reassignment_count", 0), "次"),
-                    ("改派成功率", metrics.get("reassignment_success_rate", 0), "%"),
-                ],
-            },
-        ]
+        sections = []
+        if report_type == "daily":
+            sections = [
+                {
+                    "name": "一、订单统计",
+                    "items": [
+                        ("总订单数", metrics.get("total_orders", 0), "单"),
+                        ("新增订单", metrics.get("new_orders", 0), "单"),
+                        ("已完成订单", metrics.get("completed_orders", 0), "单"),
+                        ("取消订单", metrics.get("cancelled_orders", 0), "单"),
+                        ("异常订单", metrics.get("exception_orders", 0), "单"),
+                        ("在途订单", metrics.get("in_transit_orders", 0), "单"),
+                    ],
+                },
+                {
+                    "name": "二、各运输方式订单量",
+                    "items": [
+                        ("公路运输订单", metrics.get("road_orders", 0), "单"),
+                        ("铁路运输订单", metrics.get("rail_orders", 0), "单"),
+                        ("水路运输订单", metrics.get("water_orders", 0), "单"),
+                        ("航空运输订单", metrics.get("air_orders", 0), "单"),
+                        ("多式联运订单", metrics.get("multimodal_orders", 0), "单"),
+                    ],
+                },
+                {
+                    "name": "三、各运输方式准时率",
+                    "items": [
+                        ("公路准时率", metrics.get("road_on_time_rate", 0), "%"),
+                        ("铁路准时率", metrics.get("rail_on_time_rate", 0), "%"),
+                        ("水路准时率", metrics.get("water_on_time_rate", 0), "%"),
+                        ("航空准时率", metrics.get("air_on_time_rate", 0), "%"),
+                        ("整体准时率", metrics.get("overall_on_time_rate", 0), "%"),
+                    ],
+                },
+                {
+                    "name": "四、换装效率",
+                    "items": [
+                        ("平均换装时间", metrics.get("average_handover_time_minutes", 0), "分钟"),
+                        ("交接总数", metrics.get("total_handover_count", 0), "次"),
+                        ("交接异常数", metrics.get("handover_exception_count", 0), "次"),
+                        ("交接异常率", metrics.get("handover_exception_rate", 0), "%"),
+                    ],
+                },
+                {
+                    "name": "五、通关统计",
+                    "items": [
+                        ("申报数量", metrics.get("customs_declarations", 0), "票"),
+                        ("已通关", metrics.get("customs_cleared", 0), "票"),
+                        ("待处理", metrics.get("customs_pending", 0), "票"),
+                        ("平均通关时长", metrics.get("customs_avg_duration_hours", 0), "小时"),
+                        ("通关异常数", metrics.get("customs_exception_count", 0), "票"),
+                    ],
+                },
+                {
+                    "name": "六、费用结算",
+                    "items": [
+                        ("结算总金额", metrics.get("total_settlement_amount", 0), "元"),
+                        ("已生成结算单", metrics.get("settlement_generated", 0), "单"),
+                        ("已确认结算", metrics.get("settlement_confirmed", 0), "单"),
+                        ("争议结算", metrics.get("settlement_disputed", 0), "单"),
+                        ("已支付", metrics.get("settlement_paid", 0), "单"),
+                        ("结算完成率", metrics.get("settlement_rate", 0), "%"),
+                    ],
+                },
+                {
+                    "name": "七、异常统计",
+                    "items": [
+                        ("延误异常", metrics.get("delay_exceptions", 0), "起"),
+                        ("货损异常", metrics.get("damage_exceptions", 0), "起"),
+                        ("偏离异常", metrics.get("deviation_exceptions", 0), "起"),
+                        ("改派次数", metrics.get("reassignment_count", 0), "次"),
+                        ("改派成功率", metrics.get("reassignment_success_rate", 0), "%"),
+                    ],
+                },
+            ]
+        else:
+            sections = [
+                {
+                    "name": "一、订单统计",
+                    "items": [
+                        ("总订单数", metrics.get("total_orders", 0), "单"),
+                        ("已完成订单", metrics.get("completed_orders", 0), "单"),
+                        ("取消订单", metrics.get("cancelled_orders", 0), "单"),
+                        ("异常订单", metrics.get("exception_orders", 0), "单"),
+                    ],
+                },
+                {
+                    "name": "二、各运输方式订单量",
+                    "items": [
+                        ("公路运输订单", metrics.get("road_orders", 0), "单"),
+                        ("铁路运输订单", metrics.get("rail_orders", 0), "单"),
+                        ("水路运输订单", metrics.get("water_orders", 0), "单"),
+                        ("航空运输订单", metrics.get("air_orders", 0), "单"),
+                    ],
+                },
+                {
+                    "name": "三、各运输方式准时率",
+                    "items": [
+                        ("公路准时率", metrics.get("road_on_time_rate", 0), "%"),
+                        ("铁路准时率", metrics.get("rail_on_time_rate", 0), "%"),
+                        ("水路准时率", metrics.get("water_on_time_rate", 0), "%"),
+                        ("航空准时率", metrics.get("air_on_time_rate", 0), "%"),
+                        ("整体准时率", metrics.get("overall_on_time_rate", 0), "%"),
+                    ],
+                },
+                {
+                    "name": "四、换装效率",
+                    "items": [
+                        ("平均换装时间", metrics.get("average_handover_time_minutes", 0), "分钟"),
+                        ("交接总数", metrics.get("total_handover_count", 0), "次"),
+                        ("交接异常数", metrics.get("handover_exception_count", 0), "次"),
+                        ("交接异常率", metrics.get("handover_exception_rate", 0), "%"),
+                    ],
+                },
+                {
+                    "name": "五、通关统计",
+                    "items": [
+                        ("申报数量", metrics.get("customs_declarations", 0), "票"),
+                        ("已通关", metrics.get("customs_cleared", 0), "票"),
+                        ("待处理", metrics.get("customs_pending", 0), "票"),
+                        ("平均通关时长", metrics.get("customs_avg_duration_hours", 0), "小时"),
+                        ("通关异常数", metrics.get("customs_exception_count", 0), "票"),
+                    ],
+                },
+                {
+                    "name": "六、费用结算",
+                    "items": [
+                        ("营收总额", metrics.get("total_revenue", 0), "元"),
+                        ("结算总金额", metrics.get("total_settlement_amount", 0), "元"),
+                        ("已生成结算单", metrics.get("settlement_generated", 0), "单"),
+                        ("已确认结算", metrics.get("settlement_confirmed", 0), "单"),
+                        ("争议结算", metrics.get("settlement_disputed", 0), "单"),
+                        ("已支付", metrics.get("settlement_paid", 0), "单"),
+                        ("结算完成率", metrics.get("settlement_rate", 0), "%"),
+                    ],
+                },
+                {
+                    "name": "七、异常统计",
+                    "items": [
+                        ("延误异常", metrics.get("delay_exceptions", 0), "起"),
+                        ("货损异常", metrics.get("damage_exceptions", 0), "起"),
+                        ("偏离异常", metrics.get("deviation_exceptions", 0), "起"),
+                    ],
+                },
+            ]
 
         for section in sections:
             ws.merge_cells(start_row=current_row, start_column=1, end_row=current_row, end_column=4)

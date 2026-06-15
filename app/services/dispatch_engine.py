@@ -506,6 +506,7 @@ class DispatchEngine:
 
             db_plan = TransportPlan(
                 id=plan_id,
+                plan_no=plan_no,
                 order_id=order.id,
                 plan_name=plan.plan_name,
                 total_distance=round(total_distance, 2),

@@ -88,8 +88,27 @@ async def verify_handover(
     verify_data: HandoverVerifyRequest,
     db: AsyncSession = Depends(get_db),
 ):
-    result = await HandoverService.verify_handover_consistency(db, handover_id, verify_data.model_dump())
-    return success_response(result)
+    handover, work_order, verify_result = await HandoverService.verify_handover_consistency(db, handover_id, verify_data)
+    response_data = {
+        "handover": {
+            "id": handover.id,
+            "handover_order_no": handover.handover_order_no,
+            "status": handover.status,
+            "has_exception": handover.has_exception,
+            "quantity_diff": handover.quantity_diff,
+            "weight_diff": handover.weight_diff,
+            "volume_diff": handover.volume_diff,
+        },
+        "verify_result": verify_result,
+    }
+    if work_order:
+        response_data["work_order"] = {
+            "id": work_order.id,
+            "work_order_no": work_order.work_order_no,
+            "title": work_order.title,
+            "status": work_order.status,
+        }
+    return success_response(response_data, "校验完成" if not handover.has_exception else "校验发现异常，已生成工单")
 
 
 @router.post("/{handover_id}/exception", response_model=APIResponse)

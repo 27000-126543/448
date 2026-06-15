@@ -142,9 +142,43 @@ class MonthlyReport(Base):
 
     total_orders = Column(Integer, default=0)
     completed_orders = Column(Integer, default=0)
+    cancelled_orders = Column(Integer, default=0)
+    exception_orders = Column(Integer, default=0)
     total_revenue = Column(Float, default=0)
     overall_on_time_rate = Column(Float, default=0)
     customer_satisfaction_rate = Column(Float, default=0)
+
+    road_orders = Column(Integer, default=0)
+    rail_orders = Column(Integer, default=0)
+    water_orders = Column(Integer, default=0)
+    air_orders = Column(Integer, default=0)
+
+    road_on_time_rate = Column(Float, default=0)
+    rail_on_time_rate = Column(Float, default=0)
+    water_on_time_rate = Column(Float, default=0)
+    air_on_time_rate = Column(Float, default=0)
+
+    average_handover_time_minutes = Column(Float, default=0)
+    total_handover_count = Column(Integer, default=0)
+    handover_exception_count = Column(Integer, default=0)
+    handover_exception_rate = Column(Float, default=0)
+
+    customs_declarations = Column(Integer, default=0)
+    customs_cleared = Column(Integer, default=0)
+    customs_pending = Column(Integer, default=0)
+    customs_avg_duration_hours = Column(Float, default=0)
+    customs_exception_count = Column(Integer, default=0)
+
+    total_settlement_amount = Column(Float, default=0)
+    settlement_generated = Column(Integer, default=0)
+    settlement_confirmed = Column(Integer, default=0)
+    settlement_disputed = Column(Integer, default=0)
+    settlement_paid = Column(Integer, default=0)
+    settlement_rate = Column(Float, default=0)
+
+    delay_exceptions = Column(Integer, default=0)
+    damage_exceptions = Column(Integer, default=0)
+    deviation_exceptions = Column(Integer, default=0)
 
     mode_stats = Column(JSON, default={})
     route_stats = Column(JSON, default={})

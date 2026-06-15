@@ -10,8 +10,38 @@ from app.services.dispatch_engine import DispatchEngine
 from app.services.conflict_resolver import ConflictResolver
 from app.models.transport import TransportPlan, TransportSegment
 from app.schemas.dispatch import TransportPlanResponse, SegmentResponse
+from app.schemas.common import TransportMode
 
 router = APIRouter(tags=["智能调度"])
+
+
+def _segment_to_response(seg):
+    return SegmentResponse(
+        id=seg.id,
+        segment_order=seg.segment_order,
+        mode=TransportMode(seg.mode) if seg.mode else TransportMode.ROAD,
+        origin_station_id=seg.origin_station_id,
+        origin_station_name=seg.origin_station_name,
+        origin_city=seg.origin_city or "",
+        origin_address=seg.origin_address,
+        destination_station_id=seg.destination_station_id,
+        destination_station_name=seg.destination_station_name,
+        destination_city=seg.destination_city or "",
+        destination_address=seg.destination_address,
+        resource_id=seg.resource_id,
+        resource_code=seg.resource_code,
+        carrier_id=seg.carrier_id,
+        carrier_name=seg.carrier_name,
+        planned_departure_time=seg.planned_departure_time,
+        planned_arrival_time=seg.planned_arrival_time,
+        distance_km=seg.distance_km,
+        duration_hours=seg.duration_hours or 0,
+        assigned_weight=seg.assigned_weight or 0,
+        assigned_volume=seg.assigned_volume or 0,
+        cost=seg.cost or 0,
+        cost_breakdown=seg.cost_breakdown,
+        status=seg.status,
+    )
 
 
 @router.post("/orders/{order_id}/plans", response_model=APIResponse)
@@ -48,7 +78,7 @@ async def get_order_transport_plans(
         segments = list(seg_result.scalars().all())
 
         segment_responses = [
-            SegmentResponse.model_validate(seg) for seg in segments
+            _segment_to_response(seg) for seg in segments
         ]
 
         plan_resp = TransportPlanResponse(
@@ -92,10 +122,13 @@ async def select_transport_plan(
     plan = await DispatchEngine.select_plan(db, order, plan_id)
     return success_response({
         "plan_id": plan.id,
+        "plan_no": plan.plan_no,
         "plan_name": plan.plan_name,
         "total_cost": plan.total_cost,
-        "estimated_delivery_time": plan.estimated_delivery_time,
+        "estimated_delivery_time": plan.estimated_delivery_time.isoformat() if plan.estimated_delivery_time else None,
         "order_status": order.status,
+        "rank": plan.rank,
+        "overall_score": plan.overall_score,
     }, "方案已选定")
 
 
@@ -151,7 +184,7 @@ async def check_schedule_conflicts(
     result = await db.execute(seg_stmt)
     segments = list(result.scalars().all())
 
-    segment_responses = [SegmentResponse.model_validate(seg) for seg in segments]
+    segment_responses = [_segment_to_response(seg) for seg in segments]
     conflicts = []
     for seg in segments:
         if seg.resource_id:
@@ -194,7 +227,7 @@ async def resolve_conflicts(
     seg_result = await db.execute(seg_stmt)
     segments = list(seg_result.scalars().all())
 
-    segment_responses = [SegmentResponse.model_validate(seg) for seg in segments]
+    segment_responses = [_segment_to_response(seg) for seg in segments]
     resolution_result = await ConflictResolver.resolve_schedule_conflicts(db, segment_responses)
 
     if resolution_result.resolution_applied:

@@ -297,6 +297,12 @@ class HandoverService:
                 code=409,
             )
 
+        if handover.status not in ("verified", "pending"):
+            raise LogisticsException(
+                f"交接单 {handover_id} 当前状态为 {handover.status}，无法完成交接，需要先完成校验",
+                code=409,
+            )
+
         if handover.status == "completed":
             return handover
 

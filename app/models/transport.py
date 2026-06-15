@@ -75,6 +75,7 @@ class TransportPlan(Base):
     __tablename__ = "transport_plans"
 
     id = Column(String(32), primary_key=True, index=True)
+    plan_no = Column(String(64), unique=True, index=True, nullable=True)
     order_id = Column(String(32), ForeignKey("orders.id"), index=True, nullable=False)
     plan_name = Column(String(256), nullable=False)
 
